@@ -1,1 +1,1 @@
-worker: python switchfy_otp_forwarder.py
+web: python main.py
