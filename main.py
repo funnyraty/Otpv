@@ -63,7 +63,7 @@ COUNTRY_FLAGS = {
     "LA": "🇱🇦", "BD": "🇧🇩", "SY": "🇸🇾", "IQ": "🇮🇶", "SA": "🇸🇦",
     "YE": "🇾🇪", "AE": "🇦🇪", "IL": "🇮🇱", "QA": "🇶🇦", "UZ": "🇺🇿",
     "JO": "🇯🇴", "KW": "🇰🇼", "OM": "🇴🇲", "BH": "🇧🇭", "LB": "🇱🇧",
-    "PA": "🇵🇦", "MG": "🇲🇬", "MV": "🇲🇻",
+    "PA": "🇵🇦", "MG": "🇲🇬", "MV": "🇲🇻", "BO": "🇧🇴",
 }
 
 APP_INFO = [
@@ -854,6 +854,35 @@ def _process_update(upd: dict):
         return
     _handle_admin_text_input(chat_id, user_id, text)
 
+def _strip_markup_styles(markup: dict) -> dict:
+    if not isinstance(markup, dict):
+        return markup
+    rows = markup.get("inline_keyboard")
+    if not isinstance(rows, list):
+        return markup
+    cleaned_rows = []
+    for row in rows:
+        if not isinstance(row, list):
+            continue
+        cleaned_row = []
+        for btn in row:
+            if not isinstance(btn, dict):
+                continue
+            b = dict(btn)
+            b.pop("style", None)
+            cleaned_row.append(b)
+        cleaned_rows.append(cleaned_row)
+    return {"inline_keyboard": cleaned_rows}
+
+
+def _send_with_style_fallback(chat_id, text: str, reply_markup=None):
+    res = send_tg_message(chat_id, text, reply_markup=reply_markup)
+    if res is None and reply_markup:
+        fallback_kb = _strip_markup_styles(reply_markup)
+        if fallback_kb != reply_markup:
+            res = send_tg_message(chat_id, text, reply_markup=fallback_kb)
+    return res
+
 
 def _route_otp_to_targets(otp: str, sender: str, flag: str, region_code: str, recipient: str, sms_text: str):
     clean_num = _clean_digits(recipient)
@@ -868,23 +897,49 @@ def _route_otp_to_targets(otp: str, sender: str, flag: str, region_code: str, re
     group_msg_body = build_otp_message(otp, svc, flag, country, region_code, recipient, sms_text)
     bot_msg_body = build_bot_simple_otp_message(otp, sender, flag, region_code, recipient, sms_text)
 
-    group_rows = [[{"text": otp_btn_label, "copy_text": {"text": copy_payload_text}}]]
+    group_rows = [
+        [
+            {
+                "text": otp_btn_label,
+                "copy_text": {"text": copy_payload_text},
+                "style": "primary",
+            }
+        ]
+    ]
     if ALL_FILES_URL:
-        group_rows.append([{"text": "📁 All Files", "url": ALL_FILES_URL}])
+        group_rows.append(
+            [
+                {
+                    "text": "📁 All Files",
+                    "url": ALL_FILES_URL,
+                    "style": "success",
+                }
+            ]
+        )
     group_kb = {"inline_keyboard": group_rows}
-    bot_kb = {"inline_keyboard": [[{"text": otp_btn_label, "copy_text": {"text": copy_payload_text}}]]}
+    bot_kb = {
+        "inline_keyboard": [
+            [
+                {
+                    "text": otp_btn_label,
+                    "copy_text": {"text": copy_payload_text},
+                    "style": "primary",
+                }
+            ]
+        ]
+    }
 
     with _state_lock:
         watchers = list(_number_watchers.get(clean_num) or set())
 
     group_ids = list_groups()
     for gid in group_ids:
-        _bg_executor.submit(send_tg_message, gid, group_msg_body, group_kb)
+        _bg_executor.submit(_send_with_style_fallback, gid, group_msg_body, group_kb)
 
     group_set = set(group_ids)
     for uid in watchers:
         if uid not in group_set:
-            _bg_executor.submit(send_tg_message, uid, bot_msg_body, bot_kb)
+            _bg_executor.submit(_send_with_style_fallback, uid, bot_msg_body, bot_kb)
 
     _record_otp_and_burn_if_needed(clean_num)
 
