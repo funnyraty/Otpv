@@ -1,9 +1,9 @@
 import asyncio
 import hashlib
-import json
 import os
 import re
 import sqlite3
+from datetime import datetime, timezone
 import aiohttp
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
@@ -16,17 +16,17 @@ TARGET_CHAT_ID = int(os.getenv("TARGET_CHAT_ID", "0"))
 
 SWITCHFY_URL = os.getenv(
     "SWITCHFY_URL",
-    "https://augestel.com/Switchfy/client/sms-statistics",
+    "https://augestel.com/api/v1/iprn/messages",
 ).strip()
 API_KEY = os.getenv("SWITCHFY_API_KEY", "").strip()
-AUTH_HEADER = os.getenv("SWITCHFY_AUTH_HEADER", "Authorization").strip()
-AUTH_PREFIX = os.getenv("SWITCHFY_AUTH_PREFIX", "Bearer ").strip()
-COOKIE_HEADER = os.getenv("SWITCHFY_COOKIE", "").strip()
-POLL_INTERVAL = max(3.0, float(os.getenv("POLL_INTERVAL", "6.0")))
+SMS_TYPE = os.getenv("SWITCHFY_TYPE", "a2p").strip()  # a2p / p2p / kosongkan jika mau semua
+PER_PAGE = os.getenv("SWITCHFY_PER_PAGE", "50").strip()
+# Rate limit API: 5 req/menit -> aman di 13-15 detik
+POLL_INTERVAL = max(13.0, float(os.getenv("POLL_INTERVAL", "15.0")))
 DB_PATH = os.getenv("SWITCHFY_DB_PATH", "switchfy_dedup.db").strip()
 
-if not BOT_TOKEN or not TARGET_CHAT_ID:
-    raise RuntimeError("Set BOT_TOKEN dan TARGET_CHAT_ID dulu.")
+if not BOT_TOKEN or not TARGET_CHAT_ID or not API_KEY:
+    raise RuntimeError("Set BOT_TOKEN, TARGET_CHAT_ID, dan SWITCHFY_API_KEY dulu.")
 
 bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 
@@ -60,101 +60,60 @@ def extract_otp(text: str) -> str:
     return m.group(1) if m else "-"
 
 
-def build_headers() -> dict[str, str]:
-    headers = {
-        "Accept": "application/json, text/html;q=0.9,*/*;q=0.8",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SwitchfyPoller/1.0",
-    }
-    if API_KEY:
-        headers[AUTH_HEADER] = f"{AUTH_PREFIX}{API_KEY}" if AUTH_PREFIX else API_KEY
-    if COOKIE_HEADER:
-        headers["Cookie"] = COOKIE_HEADER
-    return headers
-
-
-def parse_html_rows(html: str) -> list[dict]:
-    rows = []
-    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", html, flags=re.S | re.I):
-        cells = [
-            re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", td)).strip()
-            for td in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, flags=re.S | re.I)
-        ]
-        cells = [c for c in cells if c]
-        if len(cells) >= 2:
-            joined = " | ".join(cells)
-            phone_m = re.search(r"\+?\d{7,15}", joined)
-            rows.append(
-                {
-                    "phone": phone_m.group(0) if phone_m else "",
-                    "sender": cells[0][:40],
-                    "message": joined[:400],
-                    "country_hint": cells[1][:40] if len(cells) > 1 else "",
-                }
-            )
-    return rows
-
-
-def extract_records(payload: object, raw_text: str) -> list[dict]:
-    if isinstance(payload, dict):
-        for key in ("data", "records", "statistics", "stats", "sms", "messages", "items", "rows"):
-            val = payload.get(key)
-            if isinstance(val, list):
-                return [x for x in val if isinstance(x, dict)]
-            if isinstance(val, dict):
-                for sub in ("data", "items", "rows", "list"):
-                    if isinstance(val.get(sub), list):
-                        return [x for x in val[sub] if isinstance(x, dict)]
-        return []
-    if isinstance(payload, list):
-        return [x for x in payload if isinstance(x, dict)]
-    return parse_html_rows(raw_text)
-
-
 def item_hash(rec: dict) -> str:
     raw = "|".join(
         str(rec.get(k, ""))
-        for k in (
-            "id", "uuid", "phone", "number", "msisdn", "country",
-            "country_code", "sender", "otp", "code", "message",
-            "text", "timestamp", "created_at",
-        )
+        for k in ("source", "number", "message", "received_at", "type")
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def resolve_country_label(rec: dict, phone: str) -> str:
+def resolve_country_label(phone: str) -> str:
     info = detect_country(phone)
     if info["iso"] != "UNK":
         return f"{info['name']} ({info['iso']} {info['cc']})"
-
-    hint = str(
-        rec.get("country")
-        or rec.get("country_name")
-        or rec.get("country_code")
-        or rec.get("country_hint")
-        or ""
-    ).strip()
-    if hint:
-        by_code = detect_country(hint)
-        if by_code["iso"] != "UNK":
-            return f"{by_code['name']} ({by_code['iso']} {by_code['cc']})"
-        return hint
     return "Unknown"
 
 
-async def poll_once(session: aiohttp.ClientSession, conn: sqlite3.Connection) -> None:
-    async with session.get(SWITCHFY_URL, headers=build_headers(), timeout=20) as resp:
+async def poll_once(session: aiohttp.ClientSession, conn: sqlite3.Connection) -> float:
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    params = {
+        "start_date": today,
+        "end_date": today,
+        "per_page": PER_PAGE,
+        "page": "1",
+    }
+    if SMS_TYPE:
+        params["type"] = SMS_TYPE
+
+    headers = {
+        "Authorization": f"Bearer {API_KEY}",
+        "Accept": "application/json",
+    }
+
+    async with session.get(SWITCHFY_URL, headers=headers, params=params, timeout=20) as resp:
+        data = await resp.json(content_type=None)
+
+        if resp.status == 429 or (isinstance(data, dict) and data.get("error", {}).get("code") == "RATE_LIMIT_EXCEEDED"):
+            retry_after = int(data.get("error", {}).get("retry_after", 45))
+            print(f"[rate-limit] Nunggu {retry_after}s sesuai API...", flush=True)
+            return float(retry_after + 2)
+
         resp.raise_for_status()
-        raw_text = await resp.text()
 
-    try:
-        payload = json.loads(raw_text)
-    except Exception:
-        payload = None
+    if not isinstance(data, dict) or not data.get("success"):
+        err = data.get("error", {}) if isinstance(data, dict) else data
+        print(f"[switchfy-api-error] {err}", flush=True)
+        return POLL_INTERVAL
 
-    records = extract_records(payload, raw_text)
+    records = data.get("data", [])
+    if not isinstance(records, list):
+        return POLL_INTERVAL
+
     new_records = []
     for rec in records:
+        if not isinstance(rec, dict):
+            continue
         h = item_hash(rec)
         if conn.execute("SELECT 1 FROM seen_items WHERE hash_key = ?", (h,)).fetchone():
             continue
@@ -162,12 +121,14 @@ async def poll_once(session: aiohttp.ClientSession, conn: sqlite3.Connection) ->
         new_records.append(rec)
     conn.commit()
 
-    for rec in new_records[-20:]:
-        phone = str(rec.get("phone") or rec.get("number") or rec.get("msisdn") or rec.get("did") or "")
-        sender = str(rec.get("sender") or rec.get("service") or rec.get("range") or "Switchfy")
-        body = str(rec.get("message") or rec.get("text") or rec.get("sms") or rec.get("content") or "").strip()
-        otp = str(rec.get("otp") or rec.get("code") or extract_otp(body))
-        country_label = resolve_country_label(rec, phone)
+    # Urutkan dari yang paling lama ke terbaru biar masuk ke Telegram berurutan
+    for rec in reversed(new_records[:20]):
+        phone = str(rec.get("number") or "")
+        sender = str(rec.get("source") or "Switchfy")
+        body = str(rec.get("message") or "").strip()
+        otp = extract_otp(body)
+        received_at = str(rec.get("received_at") or "-")
+        country_label = resolve_country_label(phone)
 
         msg = (
             f"<b>⚡ SWITCHFY · {country_label}</b>\n"
@@ -176,20 +137,24 @@ async def poll_once(session: aiohttp.ClientSession, conn: sqlite3.Connection) ->
             f"Nomor: <code>{mask_phone(phone)}</code>\n"
             f"Kode: <code>{otp}</code>"
             f"</blockquote>\n"
-            f"<code>{body[:300]}</code>"
+            f"<code>{body[:300]}</code>\n"
+            f"<i>{received_at}</i>"
         )
         await bot.send_message(TARGET_CHAT_ID, msg)
+
+    return POLL_INTERVAL
 
 
 async def main() -> None:
     conn = init_db()
     async with aiohttp.ClientSession() as session:
         while True:
+            wait_sec = POLL_INTERVAL
             try:
-                await poll_once(session, conn)
+                wait_sec = await poll_once(session, conn)
             except Exception as e:
                 print(f"[switchfy-poll-error] {type(e).__name__}: {e}", flush=True)
-            await asyncio.sleep(POLL_INTERVAL)
+            await asyncio.sleep(wait_sec)
 
 
 if __name__ == "__main__":
