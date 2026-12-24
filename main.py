@@ -521,46 +521,132 @@ def _assign_fresh_batch(user_id: int, cat_id: str, nums: list, rotate: bool = Fa
         return chosen
 
 
-def _main_menu_markup(user_id: int, catalog: dict) -> dict:
+def _main_menu_markup(user_id: int) -> dict:
     rows = []
-    current_row = []
-    for cid, meta in sorted(catalog.items(), key=lambda x: x[1]["label"].lower()):
-        current_row.append({
-            "text": f"{meta['flag']} {meta['label']} ({len(meta['numbers'])})",
-            "callback_data": f"cat:{cid}",
-        })
-        if len(current_row) == 2:
-            rows.append(current_row)
-            current_row = []
-    if current_row:
-        rows.append(current_row)
     if _is_admin(user_id):
-        rows.append([{"text": "⚙️ Admin Panel (Add / Edit)", "callback_data": "adm:menu"}])
+        rows.append(
+            [
+                {
+                    "text": "⚙️ Admin Panel (Add / Edit)",
+                    "callback_data": "adm:menu",
+                    "style": "primary",
+                }
+            ]
+        )
     if OTP_GROUP_URL:
-        rows.append([{"text": _t(user_id, "otp_group"), "url": OTP_GROUP_URL}])
+        rows.append(
+            [
+                {
+                    "text": _t(user_id, "otp_group"),
+                    "url": OTP_GROUP_URL,
+                    "style": "success",
+                }
+            ]
+        )
     return {"inline_keyboard": rows}
-def _numbers_view(user_id: int, cat_id: str, rotate: bool = True):
-    catalog = _get_active_catalog()
-    meta = catalog.get(cat_id)
-    if not meta or not meta["numbers"]:
-        kb_rows = [[{"text": _t(user_id, "change_country"), "callback_data": "home"}]]
-        if OTP_GROUP_URL:
-            kb_rows.append([{"text": _t(user_id, "otp_group"), "url": OTP_GROUP_URL}])
-        return _t(user_id, "no_numbers"), {"inline_keyboard": kb_rows}
 
-    picked = _assign_fresh_batch(user_id, cat_id, meta["numbers"], rotate=rotate)
-    if not picked:
-        return _t(user_id, "no_numbers"), {"inline_keyboard": [[{"text": _t(user_id, "change_country"), "callback_data": "home"}]]}
 
-    text = _t(user_id, "assigned_header", flag=meta["flag"], country=meta["label"])
-    kb_rows = [[{"text": f"📋 +{n}", "copy_text": {"text": f"+{n}"}}] for n in picked]
-    all_nums_text = "\n".join(f"+{n}" for n in picked)
-    kb_rows.append([{"text": _t(user_id, "copy_all"), "copy_text": {"text": all_nums_text}}])
-    kb_rows.append([{"text": _t(user_id, "change_num"), "callback_data": f"chgnum:{cat_id}"}])
-    kb_rows.append([{"text": _t(user_id, "change_country"), "callback_data": "home"}])
+def _admin_menu_view() -> tuple[str, dict]:
+    text = (
+        "⚙️ <b>Admin Panel — SpiderAi.V2</b>\n\n"
+        "Kelola katalog negara &amp; stok nomor OTP:"
+    )
+    kb = {
+        "inline_keyboard": [
+            [
+                {
+                    "text": "➕ Add / Update Country",
+                    "callback_data": "adm:add",
+                    "style": "success",
+                },
+                {
+                    "text": "📋 List Countries",
+                    "callback_data": "adm:list",
+                    "style": "primary",
+                },
+            ],
+            [
+                {
+                    "text": "🗑 Delete Country",
+                    "callback_data": "adm:del",
+                    "style": "danger",
+                }
+            ],
+            [
+                {
+                    "text": "⬅️ Back",
+                    "callback_data": "menu:home",
+                }
+            ],
+        ]
+    }
+    return text, kb
+
+
+def _numbers_view(user_id: int, country_name: str, flag: str, numbers: list[str], page: int = 0) -> tuple[str, dict]:
+    safe_country = html.escape(str(country_name or "Unknown"))
+    safe_flag = html.escape(str(flag or "🌍"))
+
+    text = (
+        "📱 Nomor WhatsApp Berhasil Didapatkan\n\n"
+        f"🌍 Negara: {safe_country} {safe_flag}\n"
+        "✅ Pengiriman OTP: Otomatis\n\n"
+        "🔔 Menunggu OTP... Kode akan langsung dikirim ke chat ini setelah diterima."
+    )
+
+    rows = []
+    clean_nums = [str(n).strip() for n in (numbers or []) if str(n).strip()]
+    for num in clean_nums:
+        display_num = num if num.startswith("+") else f"+{num}"
+        rows.append(
+            [
+                {
+                    "text": f"📋 {display_num}",
+                    "copy_text": {"text": display_num},
+                    "style": "primary",
+                }
+            ]
+        )
+
+    if clean_nums:
+        all_nums_text = "\n".join(n if n.startswith("+") else f"+{n}" for n in clean_nums)
+        rows.append(
+            [
+                {
+                    "text": "📋 Copy All Numbers",
+                    "copy_text": {"text": all_nums_text},
+                    "style": "success",
+                }
+            ]
+        )
+
+    rows.append(
+        [
+            {
+                "text": "🔄 Change Number",
+                "callback_data": f"num:refresh:{page}",
+                "style": "primary",
+            },
+            {
+                "text": "🌍 Change Country",
+                "callback_data": "num:countries",
+                "style": "danger",
+            },
+        ]
+    )
+
     if OTP_GROUP_URL:
-        kb_rows.append([{"text": _t(user_id, "otp_group"), "url": OTP_GROUP_URL}])
-    return text, {"inline_keyboard": kb_rows}
+        rows.append(
+            [
+                {
+                    "text": _t(user_id, "otp_group"),
+                    "url": OTP_GROUP_URL,
+                    "style": "success",
+                }
+            ]
+        )
+
+    return text, {"inline_keyboard": rows}
 
 
 def _admin_menu_view():
