@@ -1,7 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
-import html
 import json
 import os
 import re
@@ -11,21 +10,18 @@ from flask import Flask, jsonify
 import requests
 from requests.adapters import HTTPAdapter
 
-from country_codes import detect_country
-
 app = Flask(__name__)
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-TARGET_GROUPS_RAW = os.getenv("TARGET_GROUPS", "").strip() or os.getenv("TARGET_CHAT_ID", "").strip()
+TARGET_GROUPS_RAW = os.getenv("TARGET_GROUPS", os.getenv("TARGET_CHAT_ID", "")).strip()
 ADMIN_IDS_RAW = os.getenv("ADMIN_IDS", "").strip()
 
-SWITCHFY_API_KEY = (os.getenv("SWITCHFY_API_KEY") or os.getenv("IVAS_API_KEY") or "").strip()
+SWITCHFY_API_KEY = os.getenv("SWITCHFY_API_KEY", "").strip()
 SWITCHFY_API_BASE = (
-    os.getenv("SWITCHFY_API_BASE")
-    or os.getenv("IVAS_API_BASE")
-    or "https://augestel.com/api/v1/iprn"
-).rstrip("/")
-SWITCHFY_TYPE = os.getenv("SWITCHFY_TYPE", "").strip()
+    os.getenv("SWITCHFY_API_BASE", "https://augestel.com/api/v1/iprn")
+    .rstrip("/")
+    .removesuffix("/messages")
+)
 
 OTP_GROUP_URL = os.getenv("OTP_GROUP_URL", "https://t.me/+js1I9WYaFAQ1YjQ9").strip()
 ALL_FILES_URL = os.getenv("ALL_FILES_URL", "https://t.me/matchaappp").strip()
@@ -36,34 +32,73 @@ REQUIRED_GROUP_URL = os.getenv("REQUIRED_GROUP_URL", OTP_GROUP_URL).strip()
 REQUIRED_CHANNEL_URL = os.getenv("REQUIRED_CHANNEL_URL", ALL_FILES_URL).strip()
 
 CATALOG_FILE = os.getenv("CATALOG_FILE", "catalog_data.json").strip()
-POLL_INTERVAL = max(13.0, float(os.getenv("POLL_INTERVAL", "15.0")))
+POLL_INTERVAL = max(10.0, float(os.getenv("POLL_INTERVAL", "15.0")))
 NUMBERS_SHOWN = max(3, min(10, int(os.getenv("NUMBERS_SHOWN", "6"))))
 OTP_BURN_AFTER = max(0, int(os.getenv("OTP_BURN_AFTER", "0")))
-SEED_EXISTING = os.getenv("SEED_EXISTING", "1").strip().lower() in ("1", "true", "yes")
 JOIN_CACHE_TTL = 10.0
 PORT = int(os.getenv("PORT", "8080"))
 
 WIB = timezone(timedelta(hours=7))
 
-COUNTRY_FLAGS = {
-    "US/CA": "🇺🇸", "RU/KZ": "🇷🇺", "EG": "🇪🇬", "ZA": "🇿🇦", "GR": "🇬🇷", "GN": "🇬🇳",
-    "NL": "🇳🇱", "BE": "🇧🇪", "FR": "🇫🇷", "ES": "🇪🇸", "HU": "🇭🇺", 
-    "IT": "🇮🇹", "RO": "🇷🇴", "CH": "🇨🇭", "AT": "🇦🇹", "GB": "🇬🇧",
-    "DK": "🇩🇰", "SE": "🇸🇪", "NO": "🇳🇴", "PL": "🇵🇱", "DE": "🇩🇪",
-    "PE": "🇵🇪", "MX": "🇲🇽", "CU": "🇨🇺", "AR": "🇦🇷", "BR": "🇧🇷",
-    "CL": "🇨🇱", "CO": "🇨🇴", "VE": "🇻🇪", "MY": "🇲🇾", "AU": "🇦🇺",
-    "ID": "🇮🇩", "PH": "🇵🇭", "NZ": "🇳🇿", "SG": "🇸🇬", "TH": "🇹🇭",
-    "JP": "🇯🇵", "KR": "🇰🇷", "VN": "🇻🇳", "CN": "🇨🇳", "TR": "🇹🇷",
-    "IN": "🇮🇳", "PK": "🇵🇰", "AF": "🇦🇫", "LK": "🇱🇰", "MM": "🇲🇲",
-    "IR": "🇮🇷", "MA": "🇲🇦", "DZ": "🇩🇿", "TN": "🇹🇳", "LY": "🇱🇾",
-    "SN": "🇸🇳", "ML": "🇲🇱", "CI": "🇨🇮", "BF": "🇧🇫", "NE": "🇳🇪",
-    "BJ": "🇧🇯", "GH": "🇬🇭", "NG": "🇳🇬", "CM": "🇨🇲", "CD": "🇨🇩",
-    "RW": "🇷🇼", "ET": "🇪🇹", "KE": "🇰🇪", "TZ": "🇹🇿", "UG": "🇺🇬",
-    "MZ": "🇲🇿", "ZM": "🇿🇲", "ZW": "🇿🇼", "EC": "🇪🇨", "KH": "🇰🇭",
-    "LA": "🇱🇦", "BD": "🇧🇩", "SY": "🇸🇾", "IQ": "🇮🇶", "SA": "🇸🇦",
-    "YE": "🇾🇪", "AE": "🇦🇪", "IL": "🇮🇱", "QA": "🇶🇦", "UZ": "🇺🇿",
-    "JO": "🇯🇴", "KW": "🇰🇼", "OM": "🇴🇲", "BH": "🇧🇭", "LB": "🇱🇧",
-    "PA": "🇵🇦", "MG": "🇲🇬", "MV": "🇲🇻", "BO": "🇧🇴", "LS": "🇱🇸",
+COUNTRY_INFO = {
+    "591": ("🇧🇴", "Bolivia", "BO"),
+    "593": ("🇪🇨", "Ecuador", "EC"),
+    "855": ("🇰🇭", "Cambodia", "KH"),
+    "856": ("🇱🇦", "Laos", "LA"),
+    "880": ("🇧🇩", "Bangladesh", "BD"),
+    "963": ("🇸🇾", "Syria", "SY"),
+    "964": ("🇮🇶", "Iraq", "IQ"),
+    "966": ("🇸🇦", "Saudi Arabia", "SA"),
+    "967": ("🇾🇪", "Yemen", "YE"),
+    "971": ("🇦🇪", "UAE", "AE"),
+    "972": ("🇮🇱", "Israel", "IL"),
+    "974": ("🇶🇦", "Qatar", "QA"),
+    "998": ("🇺🇿", "Uzbekistan", "UZ"),
+    "212": ("🇲🇦", "Morocco", "MA"),
+    "213": ("🇩🇿", "Algeria", "DZ"),
+    "216": ("🇹🇳", "Tunisia", "TN"),
+    "221": ("🇸🇳", "Senegal", "SN"),
+    "223": ("🇲🇱", "Mali", "ML"),
+    "225": ("🇨🇮", "Cote d'Ivoire", "CI"),
+    "226": ("🇧🇫", "Burkina Faso", "BF"),
+    "229": ("🇧🇯", "Benin", "BJ"),
+    "233": ("🇬🇭", "Ghana", "GH"),
+    "234": ("🇳🇬", "Nigeria", "NG"),
+    "237": ("🇨🇲", "Cameroon", "CM"),
+    "243": ("🇨🇩", "DR Congo", "CD"),
+    "250": ("🇷🇼", "Rwanda", "RW"),
+    "251": ("🇪🇹", "Ethiopia", "ET"),
+    "254": ("🇰🇪", "Kenya", "KE"),
+    "255": ("🇹🇿", "Tanzania", "TZ"),
+    "256": ("🇺🇬", "Uganda", "UG"),
+    "258": ("🇲🇿", "Mozambique", "MZ"),
+    "260": ("🇿🇲", "Zambia", "ZM"),
+    "263": ("🇿🇼", "Zimbabwe", "ZW"),
+    "20": ("🇪🇬", "Egypt", "EG"),
+    "27": ("🇿🇦", "South Africa", "ZA"),
+    "33": ("🇫🇷", "France", "FR"),
+    "34": ("🇪🇸", "Spain", "ES"),
+    "44": ("🇬🇧", "United Kingdom", "GB"),
+    "49": ("🇩🇪", "Germany", "DE"),
+    "51": ("🇵🇪", "Peru", "PE"),
+    "52": ("🇲🇽", "Mexico", "MX"),
+    "54": ("🇦🇷", "Argentina", "AR"),
+    "55": ("🇧🇷", "Brazil", "BR"),
+    "57": ("🇨🇴", "Colombia", "CO"),
+    "58": ("🇻🇪", "Venezuela", "VE"),
+    "60": ("🇲🇾", "Malaysia", "MY"),
+    "62": ("🇮🇩", "Indonesia", "ID"),
+    "63": ("🇵🇭", "Philippines", "PH"),
+    "65": ("🇸🇬", "Singapore", "SG"),
+    "66": ("🇹🇭", "Thailand", "TH"),
+    "84": ("🇻🇳", "Vietnam", "VN"),
+    "90": ("🇹🇷", "Turkey", "TR"),
+    "91": ("🇮🇳", "India", "IN"),
+    "92": ("🇵🇰", "Pakistan", "PK"),
+    "94": ("🇱🇰", "Sri Lanka", "LK"),
+    "98": ("🇮🇷", "Iran", "IR"),
+    "1": ("🇺🇸", "USA / Canada", "US"),
+    "7": ("🇷🇺", "Russia / KZ", "RU"),
 }
 
 APP_INFO = [
@@ -131,16 +166,6 @@ def _is_admin(user_id: int) -> bool:
     return bool(user_id and user_id in _admin_ids())
 
 
-def detect_country_meta(num_str: str):
-    info = detect_country(num_str)
-    iso = info.get("iso") or "INTL"
-    if iso == "UNK":
-        return ("🌐", "Unknown", "INTL")
-    iso_head = iso.split("/")[0]
-    flag = COUNTRY_FLAGS.get(iso) or COUNTRY_FLAGS.get(iso_head) or "🌐"
-    return (flag, info.get("name") or "Unknown", iso_head)
-
-
 def _slugify_cat_id(label: str) -> str:
     base = re.sub(r"[^a-z0-9]+", "_", (label or "").strip().lower()).strip("_")
     if not base:
@@ -150,8 +175,8 @@ def _slugify_cat_id(label: str) -> str:
 
 def _guess_flag_from_label_or_numbers(label: str, numbers: list) -> str:
     low = (label or "").lower()
-    for iso, flag in COUNTRY_FLAGS.items():
-        if re.search(rf"\b{re.escape(iso.lower())}\b", low):
+    for _, (flag, cname, rcode) in COUNTRY_INFO.items():
+        if cname.lower() in low or re.search(rf"\b{re.escape(rcode.lower())}\b", low):
             return flag
     if numbers:
         flag, _, _ = detect_country_meta(numbers[0])
@@ -223,13 +248,20 @@ def _t(user_id: int, key: str, **kw) -> str:
         "join_group": "👥 Join OTP Group",
         "join_channel": "📢 Join Channel",
         "check_join": "✅ Sudah Join, Cek Lagi",
+        "not_joined_toast": "Belum join grup/channel!",
         "force_join_toast": "Wajib join grup & channel dulu!",
         "no_numbers": "⚠️ <b>Nomor di kategori ini sedang habis</b>",
-        "assigned_header": "📱 <b>Nomor Berhasil Didapatkan</b>\n\n🏷️ <b>Kategori:</b> {flag} {country}\n⚡ <b>Pengiriman OTP:</b> Otomatis\n\n🔔 <b>Menunggu OTP...</b> Klik nomor di bawah untuk menyalin, kode OTP akan langsung masuk ke chat ini.",
+        "assigned_header": (
+            "📱 <b>Nomor WhatsApp Berhasil Didapatkan</b>\n\n"
+            "🌍 <b>Negara:</b> {country} {flag}\n"
+            "✅ <b>Pengiriman OTP:</b> Otomatis\n\n"
+            "🔔 <b>Menunggu OTP...</b> Kode akan langsung dikirim ke chat ini setelah diterima."
+        ),
         "copy_all": "📋 Copy All Numbers",
         "change_num": "🔄 Change Number",
         "change_country": "🌍 Change Country",
         "otp_group": "👥 OTP Group",
+        "refresh": "🔄 Refresh",
         "start_msg": "🕷️ <b>SpiderAi.V2</b>\n\n📊 Stok: <b>{total}</b>\n🏷️ Kategori: <b>{countries}</b>\n\nPilih negara / layanan di bawah:",
         "empty_stock": "🕷️ <b>SpiderAi.V2</b>\n\n⚠️ Stok nomor belum ditambahkan oleh Admin.",
     }
@@ -239,20 +271,25 @@ def _t(user_id: int, key: str, **kw) -> str:
         "join_group": "👥 Join OTP Group",
         "join_channel": "📢 Join Channel",
         "check_join": "✅ Joined, Check Again",
+        "not_joined_toast": "Not joined yet!",
         "force_join_toast": "Join group & channel first!",
         "no_numbers": "⚠️ <b>No numbers left in this category</b>",
-        "assigned_header": "📱 <b>Number Assigned</b>\n\n🏷️ <b>Category:</b> {flag} {country}\n⚡ <b>OTP Delivery:</b> Automatic\n\n🔔 <b>Waiting for OTP...</b> Tap a number below to copy, OTP codes will arrive here automatically.",
+        "assigned_header": (
+            "📱 <b>WhatsApp Number Assigned</b>\n\n"
+            "🌍 <b>Country:</b> {country} {flag}\n"
+            "✅ <b>OTP Delivery:</b> Automatic\n\n"
+            "🔔 <b>Waiting for OTP...</b> Codes will be sent directly to this chat once received."
+        ),
         "copy_all": "📋 Copy All Numbers",
         "change_num": "🔄 Change Number",
         "change_country": "🌍 Change Country",
         "otp_group": "👥 OTP Group",
+        "refresh": "🔄 Refresh",
         "start_msg": "🕷️ <b>SpiderAi.V2</b>\n\n📊 Stock: <b>{total}</b>\n🏷️ Categories: <b>{countries}</b>\n\nSelect a country / service below:",
         "empty_stock": "🕷️ <b>SpiderAi.V2</b>\n\n⚠️ No numbers have been added by Admin yet.",
     }
     tpl = (id_map if lang == "id" else en_map).get(key, key)
     return tpl.format(**kw) if kw else tpl
-
-
 def _parse_chat_target(raw: str):
     val = (raw or "").strip()
     if not val:
@@ -292,16 +329,31 @@ def _required_channel_chat():
 def extract_otp(text: str) -> str:
     if not text:
         return "-"
-    for pattern in (
-        r"\bG-(\d{4,8})\b",
-        r"\b(\d{3}-\d{3})\b",
+    match_g = re.search(r"\bG-(\d{4,8})\b", text, re.IGNORECASE)
+    if match_g:
+        return match_g.group(1)
+    match_dash = re.search(r"\b(\d{3}-\d{3})\b", text)
+    if match_dash:
+        return match_dash.group(1)
+    match_code_label = re.search(
         r"(?:code|otp|pin|codigo)[^\d]{0,15}(\d{3}[-\s]?\d{3}|\d{4,8})",
-        r"\b(\d{4,8})\b",
-    ):
-        m = re.search(pattern, text, re.IGNORECASE)
-        if m:
-            return m.group(1)
+        text,
+        re.IGNORECASE,
+    )
+    if match_code_label:
+        return match_code_label.group(1)
+    match_digits = re.search(r"\b(\d{4,8})\b", text)
+    if match_digits:
+        return match_digits.group(1)
     return "-"
+
+
+def detect_country_meta(num_str: str):
+    digits = _clean_digits(num_str)
+    for code in sorted(COUNTRY_INFO.keys(), key=len, reverse=True):
+        if digits.startswith(code):
+            return COUNTRY_INFO[code]
+    return ("🌐", "Unknown", "INTL")
 
 
 def detect_app_meta(sms_text: str, sender: str = ""):
@@ -323,31 +375,62 @@ def detect_app_meta(sms_text: str, sender: str = ""):
 
 def build_otp_message(otp: str, svc: dict, flag: str, country: str, region_code: str, masked_num: str, sms_text: str = "") -> str:
     raw_num = _clean_digits(masked_num)
-    phone_formatted = (
-        f"<b>{html.escape(raw_num[:4])}•🕷️•{html.escape(raw_num[-4:])}</b>"
-        if len(raw_num) >= 8
-        else f"<b>{html.escape(raw_num)}</b>"
-    )
-    prefix = html.escape(raw_num[:6] if len(raw_num) >= 6 else raw_num)
-    clean_sms = html.escape((sms_text or "").replace("<#>", "").strip())
+    phone_formatted = f"<b>{raw_num[:4]}•🕷️•{raw_num[-4:]}</b>" if len(raw_num) >= 8 else f"<b>{raw_num}</b>"
+    prefix = raw_num[:6] if len(raw_num) >= 6 else raw_num
+    clean_sms = (sms_text or "").replace("<#>", "").strip()
     return (
-        f"¤ {html.escape(flag)} <b>{html.escape(region_code)}</b> ¤ {phone_formatted} ¤\n"
+        f"¤ {flag} <b>{region_code}</b> ¤ {phone_formatted} ¤\n"
         f"<b>Prefix:</b> <tg-spoiler>{prefix}</tg-spoiler>\n"
         f"<blockquote>{clean_sms}</blockquote>"
     )
 
 
 def build_bot_simple_otp_message(otp: str, sender: str, flag: str, region_code: str, num_str: str, sms_text: str) -> str:
-    raw_num = html.escape(_clean_digits(num_str))
+    raw_num = _clean_digits(num_str)
     clean_sms = (sms_text or "").replace("<#>", "").strip()
     app_icon, _ = detect_app_meta(clean_sms, sender)
     return (
-        f"{html.escape(app_icon)} #{html.escape(region_code)} {html.escape(flag)} <code>{raw_num}</code>\n"
-        f"🔑 OTP: <code>{html.escape(str(otp))}</code>"
+        f"{app_icon} #{region_code} {flag} <code>{raw_num}</code>\n"
+        f"🔑 OTP: <code>{otp}</code>"
     )
 
 
-def _tg_call(method: str, payload: dict, timeout: int = 6):
+def _strip_markup_styles(markup):
+    if not isinstance(markup, dict):
+        return markup
+    rows = markup.get("inline_keyboard")
+    if not isinstance(rows, list):
+        return markup
+    cleaned_rows = []
+    for row in rows:
+        if not isinstance(row, list):
+            continue
+        cleaned_row = []
+        for btn in row:
+            if not isinstance(btn, dict):
+                continue
+            b = dict(btn)
+            b.pop("style", None)
+            cleaned_row.append(b)
+        cleaned_rows.append(cleaned_row)
+    out = dict(markup)
+    out["inline_keyboard"] = cleaned_rows
+    return out
+
+
+def _has_button_style(markup) -> bool:
+    if not isinstance(markup, dict):
+        return False
+    for row in markup.get("inline_keyboard") or []:
+        if not isinstance(row, list):
+            continue
+        for btn in row:
+            if isinstance(btn, dict) and "style" in btn:
+                return True
+    return False
+
+
+def _tg_call(method: str, payload: dict, timeout: int = 5):
     if not BOT_TOKEN:
         return None
     try:
@@ -355,11 +438,20 @@ def _tg_call(method: str, payload: dict, timeout: int = 6):
         data = r.json()
         if data.get("ok"):
             return data.get("result")
+        desc = str(data.get("description") or "?")
         if r.status_code == 429:
-            wait = min(float(data.get("parameters", {}).get("retry_after", 1.0)), 2.0)
+            wait = min(float(data.get("parameters", {}).get("retry_after", 1.0)), 1.5)
             time.sleep(wait)
+        elif "reply_markup" in payload and _has_button_style(payload.get("reply_markup")):
+            retry_payload = dict(payload)
+            retry_payload["reply_markup"] = _strip_markup_styles(payload["reply_markup"])
+            r2 = _tg_session.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}", json=retry_payload, timeout=timeout)
+            data2 = r2.json()
+            if data2.get("ok"):
+                return data2.get("result")
+            _log("TG-ERR", f"{method}: {data2.get('description', desc)}")
         else:
-            _log("TG-ERR", f"{method}: {data.get('description', '?')}")
+            _log("TG-ERR", f"{method}: {desc}")
     except Exception as e:
         _log("TG-ERR", f"{method}: {e}")
     return None
@@ -388,14 +480,7 @@ def send_tg_message(chat_id, text: str, reply_markup=None, edit_message_id=None)
     }
     if reply_markup:
         payload["reply_markup"] = reply_markup
-    res = _tg_call("sendMessage", payload)
-    if res is None and not edit_message_id:
-        plain = re.sub(r"<[^>]+>", "", text)
-        plain_payload = {"chat_id": chat_id, "text": plain, "disable_web_page_preview": True}
-        if reply_markup:
-            plain_payload["reply_markup"] = reply_markup
-        res = _tg_call("sendMessage", plain_payload)
-    return res
+    return _tg_call("sendMessage", payload)
 
 
 def answer_callback(callback_id: str, text: str = ""):
@@ -447,12 +532,12 @@ def _check_force_join(user_id: int, bypass_cache: bool = False):
     if missing_group:
         lines.append("• <b>Group</b>")
         if REQUIRED_GROUP_URL:
-            rows.append([{"text": _t(user_id, "join_group"), "url": REQUIRED_GROUP_URL}])
+            rows.append([{"text": _t(user_id, "join_group"), "url": REQUIRED_GROUP_URL, "style": "primary"}])
     if missing_channel:
         lines.append("• <b>Channel</b>")
         if REQUIRED_CHANNEL_URL:
-            rows.append([{"text": _t(user_id, "join_channel"), "url": REQUIRED_CHANNEL_URL}])
-    rows.append([{"text": _t(user_id, "check_join"), "callback_data": "check_join"}])
+            rows.append([{"text": _t(user_id, "join_channel"), "url": REQUIRED_CHANNEL_URL, "style": "success"}])
+    rows.append([{"text": _t(user_id, "check_join"), "callback_data": "check_join", "style": "primary"}])
     return False, "\n".join(lines), {"inline_keyboard": rows}
 
 
@@ -521,132 +606,61 @@ def _assign_fresh_batch(user_id: int, cat_id: str, nums: list, rotate: bool = Fa
         return chosen
 
 
-def _main_menu_markup(user_id: int) -> dict:
+def _main_menu_markup(user_id: int, catalog: dict) -> dict:
     rows = []
+    current_row = []
+    styles = ("primary", "success")
+    idx = 0
+    for cid, meta in sorted(catalog.items(), key=lambda x: x[1]["label"].lower()):
+        label = f"{meta['flag']} {meta['label']} ({len(meta['numbers'])})"
+        current_row.append({
+            "text": label,
+            "callback_data": f"cat:{cid}",
+            "style": styles[idx % len(styles)],
+        })
+        idx += 1
+        if len(current_row) == 2:
+            rows.append(current_row)
+            current_row = []
+    if current_row:
+        rows.append(current_row)
     if _is_admin(user_id):
-        rows.append(
-            [
-                {
-                    "text": "⚙️ Admin Panel (Add / Edit)",
-                    "callback_data": "adm:menu",
-                    "style": "primary",
-                }
-            ]
-        )
+        rows.append([{"text": "⚙️ Admin Panel (Add / Edit)", "callback_data": "adm:menu", "style": "danger"}])
     if OTP_GROUP_URL:
-        rows.append(
-            [
-                {
-                    "text": _t(user_id, "otp_group"),
-                    "url": OTP_GROUP_URL,
-                    "style": "success",
-                }
-            ]
-        )
+        rows.append([{"text": _t(user_id, "otp_group"), "url": OTP_GROUP_URL, "style": "primary"}])
     return {"inline_keyboard": rows}
 
 
-def _admin_menu_view() -> tuple[str, dict]:
-    text = (
-        "⚙️ <b>Admin Panel — SpiderAi.V2</b>\n\n"
-        "Kelola katalog negara &amp; stok nomor OTP:"
-    )
-    kb = {
-        "inline_keyboard": [
-            [
-                {
-                    "text": "➕ Add / Update Country",
-                    "callback_data": "adm:add",
-                    "style": "success",
-                },
-                {
-                    "text": "📋 List Countries",
-                    "callback_data": "adm:list",
-                    "style": "primary",
-                },
-            ],
-            [
-                {
-                    "text": "🗑 Delete Country",
-                    "callback_data": "adm:del",
-                    "style": "danger",
-                }
-            ],
-            [
-                {
-                    "text": "⬅️ Back",
-                    "callback_data": "menu:home",
-                }
-            ],
-        ]
-    }
-    return text, kb
+def _numbers_view(user_id: int, cat_id: str, rotate: bool = True):
+    catalog = _get_active_catalog()
+    meta = catalog.get(cat_id)
+    if not meta or not meta["numbers"]:
+        kb_rows = [[{"text": _t(user_id, "change_country"), "callback_data": "home", "style": "danger"}]]
+        if OTP_GROUP_URL:
+            kb_rows.append([{"text": _t(user_id, "otp_group"), "url": OTP_GROUP_URL, "style": "primary"}])
+        return _t(user_id, "no_numbers"), {"inline_keyboard": kb_rows}
 
+    picked = _assign_fresh_batch(user_id, cat_id, meta["numbers"], rotate=rotate)
+    if not picked:
+        kb_rows = [[{"text": _t(user_id, "change_country"), "callback_data": "home", "style": "danger"}]]
+        return _t(user_id, "no_numbers"), {"inline_keyboard": kb_rows}
 
-def _numbers_view(user_id: int, country_name: str, flag: str, numbers: list[str], page: int = 0) -> tuple[str, dict]:
-    safe_country = html.escape(str(country_name or "Unknown"))
-    safe_flag = html.escape(str(flag or "🌍"))
+    text = _t(user_id, "assigned_header", flag=meta["flag"], country=meta["label"])
+    kb_rows = []
+    for n in picked:
+        kb_rows.append([{
+            "text": f"📋 +{n}",
+            "copy_text": {"text": f"+{n}"},
+            "style": "primary",
+        }])
 
-    text = (
-        "📱 Nomor WhatsApp Berhasil Didapatkan\n\n"
-        f"🌍 Negara: {safe_country} {safe_flag}\n"
-        "✅ Pengiriman OTP: Otomatis\n\n"
-        "🔔 Menunggu OTP... Kode akan langsung dikirim ke chat ini setelah diterima."
-    )
-
-    rows = []
-    clean_nums = [str(n).strip() for n in (numbers or []) if str(n).strip()]
-    for num in clean_nums:
-        display_num = num if num.startswith("+") else f"+{num}"
-        rows.append(
-            [
-                {
-                    "text": f"📋 {display_num}",
-                    "copy_text": {"text": display_num},
-                    "style": "primary",
-                }
-            ]
-        )
-
-    if clean_nums:
-        all_nums_text = "\n".join(n if n.startswith("+") else f"+{n}" for n in clean_nums)
-        rows.append(
-            [
-                {
-                    "text": "📋 Copy All Numbers",
-                    "copy_text": {"text": all_nums_text},
-                    "style": "success",
-                }
-            ]
-        )
-
-    rows.append(
-        [
-            {
-                "text": "🔄 Change Number",
-                "callback_data": f"num:refresh:{page}",
-                "style": "primary",
-            },
-            {
-                "text": "🌍 Change Country",
-                "callback_data": "num:countries",
-                "style": "danger",
-            },
-        ]
-    )
-
+    all_nums_text = "\n".join(f"+{n}" for n in picked)
+    kb_rows.append([{"text": _t(user_id, "copy_all"), "copy_text": {"text": all_nums_text}, "style": "primary"}])
+    kb_rows.append([{"text": _t(user_id, "change_num"), "callback_data": f"chgnum:{cat_id}", "style": "success"}])
+    kb_rows.append([{"text": _t(user_id, "change_country"), "callback_data": "home", "style": "danger"}])
     if OTP_GROUP_URL:
-        rows.append(
-            [
-                {
-                    "text": _t(user_id, "otp_group"),
-                    "url": OTP_GROUP_URL,
-                    "style": "success",
-                }
-            ]
-        )
-
-    return text, {"inline_keyboard": rows}
+        kb_rows.append([{"text": _t(user_id, "otp_group"), "url": OTP_GROUP_URL, "style": "primary"}])
+    return text, {"inline_keyboard": kb_rows}
 
 
 def _admin_menu_view():
@@ -659,15 +673,20 @@ def _admin_menu_view():
         f"📱 Total Nomor Tersimpan: <b>{total_nums}</b>\n",
         "Pilih aksi atau pilih kategori untuk di-edit:",
     ]
-    rows = [[{"text": "➕ Tambah Kategori / Nomor Baru", "callback_data": "adm:new_cat"}]]
+    rows = [
+        [{"text": "➕ Tambah Kategori / Nomor Baru", "callback_data": "adm:new_cat", "style": "success"}],
+    ]
     for c in sorted(cats, key=lambda x: x["label"].lower()):
-        rows.append([{
-            "text": f"✏️ {c['flag']} {c['label']} ({len(c.get('numbers', []))})",
-            "callback_data": f"adm:cat:{c['id']}",
-        }])
+        rows.append([
+            {
+                "text": f"✏️ {c['flag']} {c['label']} ({len(c.get('numbers', []))})",
+                "callback_data": f"adm:cat:{c['id']}",
+                "style": "primary",
+            }
+        ])
     if cats:
-        rows.append([{"text": "🗑️ Hapus Semua Stok", "callback_data": "adm:clear_all_ask"}])
-    rows.append([{"text": "🏠 Kembali ke Menu Utama", "callback_data": "home"}])
+        rows.append([{"text": "🗑️ Hapus Semua Stok", "callback_data": "adm:clear_all_ask", "style": "danger"}])
+    rows.append([{"text": "🏠 Kembali ke Menu Utama", "callback_data": "home", "style": "primary"}])
     return "\n".join(lines), {"inline_keyboard": rows}
 
 
@@ -680,18 +699,21 @@ def _admin_cat_detail_view(cat_id: str):
     preview = "\n".join(f"• <code>+{n}</code>" for n in nums[:15])
     if len(nums) > 15:
         preview += f"\n<i>...dan {len(nums) - 15} nomor lainnya</i>"
+    if not preview:
+        preview = "<i>(Kosong)</i>"
+
     text = (
         f"✏️ <b>Edit Kategori</b>\n\n"
         f"🏷️ <b>Nama:</b> {c['flag']} {c['label']}\n"
         f"📊 <b>Jumlah Nomor:</b> {len(nums)}\n\n"
-        f"<b>Daftar Nomor:</b>\n{preview or '<i>(Kosong)</i>'}"
+        f"<b>Daftar Nomor:</b>\n{preview}"
     )
     rows = [
-        [{"text": "➕ Tambah Nomor ke Kategori Ini", "callback_data": f"adm:add_nums:{cat_id}"}],
-        [{"text": "🏷️ Ganti Nama / Label Kategori", "callback_data": f"adm:rename:{cat_id}"}],
-        [{"text": "➖ Hapus Nomor Tertentu", "callback_data": f"adm:del_nums:{cat_id}"}],
-        [{"text": "🗑️ Hapus Kategori Ini", "callback_data": f"adm:del_cat:{cat_id}"}],
-        [{"text": "⬅️ Kembali ke Admin Panel", "callback_data": "adm:menu"}],
+        [{"text": "➕ Tambah Nomor ke Kategori Ini", "callback_data": f"adm:add_nums:{cat_id}", "style": "success"}],
+        [{"text": "🏷️ Ganti Nama / Label Kategori", "callback_data": f"adm:rename:{cat_id}", "style": "primary"}],
+        [{"text": "➖ Hapus Nomor Tertentu", "callback_data": f"adm:del_nums:{cat_id}", "style": "primary"}],
+        [{"text": "🗑️ Hapus Kategori Ini", "callback_data": f"adm:del_cat:{cat_id}", "style": "danger"}],
+        [{"text": "⬅️ Kembali ke Admin Panel", "callback_data": "adm:menu", "style": "primary"}],
     ]
     return text, {"inline_keyboard": rows}
 
@@ -721,6 +743,7 @@ def _handle_admin_text_input(chat_id: int, user_id: int, text: str) -> bool:
         return True
 
     action = st.get("action")
+
     if action == "await_new_cat_label":
         label = text.strip()
         if not label:
@@ -731,20 +754,37 @@ def _handle_admin_text_input(chat_id: int, user_id: int, text: str) -> bool:
         with _state_lock:
             if cid in _manual_catalog:
                 cid = f"{cid}_{int(time.time()) % 1000}"
-            _admin_states[user_id] = {"action": "await_new_cat_numbers", "cat_id": cid, "label": label, "flag": flag}
-        send_tg_message(chat_id, f"✅ Kategori: <b>{flag} {label}</b>\n\nKirim/paste daftar nomornya atau /cancel.")
+            _admin_states[user_id] = {
+                "action": "await_new_cat_numbers",
+                "cat_id": cid,
+                "label": label,
+                "flag": flag,
+            }
+        send_tg_message(
+            chat_id,
+            f"✅ Kategori: <b>{flag} {label}</b>\n\n"
+            f"Sekarang kirim/paste daftar nomornya (pisahkan dengan baris baru, spasi, atau koma).\n"
+            f"Ketik /cancel untuk batal.",
+        )
         return True
 
     if action == "await_new_cat_numbers":
         nums = _extract_numbers_from_text(text)
         if not nums:
-            send_tg_message(chat_id, "⚠️ Tidak ada nomor valid. Paste nomornya atau /cancel:")
+            send_tg_message(chat_id, "⚠️ Tidak ada nomor valid terbaca. Paste nomornya (minimal 7 digit) atau ketik /cancel:")
             return True
-        cid, label, flag = st["cat_id"], st["label"], st["flag"]
+        cid = st["cat_id"]
+        label = st["label"]
+        flag = st["flag"]
         if flag == "📱":
             flag = _guess_flag_from_label_or_numbers(label, nums)
         with _state_lock:
-            _manual_catalog[cid] = {"id": cid, "label": label, "flag": flag, "numbers": nums}
+            _manual_catalog[cid] = {
+                "id": cid,
+                "label": label,
+                "flag": flag,
+                "numbers": nums,
+            }
             for n in nums:
                 _used_numbers.discard(n)
                 _otp_hit_count.pop(n, None)
@@ -758,7 +798,7 @@ def _handle_admin_text_input(chat_id: int, user_id: int, text: str) -> bool:
         cid = st["cat_id"]
         nums = _extract_numbers_from_text(text)
         if not nums:
-            send_tg_message(chat_id, "⚠️ Tidak ada nomor valid. Paste nomornya atau /cancel:")
+            send_tg_message(chat_id, "⚠️ Tidak ada nomor valid terbaca. Paste nomornya atau ketik /cancel:")
             return True
         added = 0
         with _state_lock:
@@ -770,6 +810,8 @@ def _handle_admin_text_input(chat_id: int, user_id: int, text: str) -> bool:
                         added += 1
                     _used_numbers.discard(n)
                     _otp_hit_count.pop(n, None)
+                if c.get("flag") == "📱":
+                    c["flag"] = _guess_flag_from_label_or_numbers(c["label"], c["numbers"])
                 _save_catalog_locked()
             _admin_states.pop(user_id, None)
         t, kb = _admin_cat_detail_view(cid)
@@ -780,6 +822,7 @@ def _handle_admin_text_input(chat_id: int, user_id: int, text: str) -> bool:
         cid = st["cat_id"]
         new_label = text.strip()
         if not new_label:
+            send_tg_message(chat_id, "⚠️ Nama tidak boleh kosong. Ketik ulang atau /cancel:")
             return True
         with _state_lock:
             c = _manual_catalog.get(cid)
@@ -789,39 +832,24 @@ def _handle_admin_text_input(chat_id: int, user_id: int, text: str) -> bool:
                 _save_catalog_locked()
             _admin_states.pop(user_id, None)
         t, kb = _admin_cat_detail_view(cid)
-        send_tg_message(chat_id, f"✅ Nama kategori diubah ke <b>{new_label}</b>!\n\n" + t, reply_markup=kb)
-        return True
-
-    if action == "await_del_nums":
-        cid = st["cat_id"]
-        nums = set(_extract_numbers_from_text(text))
-        if not nums:
-            return True
-        removed = 0
-        with _state_lock:
-            c = _manual_catalog.get(cid)
-            if c:
-                before = len(c["numbers"])
-                c["numbers"] = [n for n in c["numbers"] if n not in nums]
-                removed = before - len(c["numbers"])
-                _save_catalog_locked()
-            _admin_states.pop(user_id, None)
-        t, kb = _admin_cat_detail_view(cid)
         send_tg_message(chat_id, f"🗑️ Berhasil menghapus <b>{removed}</b> nomor.\n\n" + t, reply_markup=kb)
         return True
 
     return False
-
-
 def _handle_command_start(chat_id: int, user_id: int, edit_msg_id=None, bypass_join_cache: bool = False):
     ok, lock_text, lock_kb = _check_force_join(user_id, bypass_cache=bypass_join_cache)
     if not ok:
         send_tg_message(chat_id, lock_text, reply_markup=lock_kb, edit_message_id=edit_msg_id)
         return
+
     catalog = _get_active_catalog()
     total_nums = sum(len(v["numbers"]) for v in catalog.values())
-    text = _t(user_id, "empty_stock") if total_nums == 0 else _t(user_id, "start_msg", total=total_nums, countries=len(catalog))
-    send_tg_message(chat_id, text, reply_markup=_main_menu_markup(user_id, catalog), edit_message_id=edit_msg_id)
+    if total_nums == 0:
+        text = _t(user_id, "empty_stock")
+    else:
+        text = _t(user_id, "start_msg", total=total_nums, countries=len(catalog))
+    markup = _main_menu_markup(user_id, catalog)
+    send_tg_message(chat_id, text, reply_markup=markup, edit_message_id=edit_msg_id)
 
 
 def _handle_callback(cb: dict):
@@ -830,7 +858,8 @@ def _handle_callback(cb: dict):
     user_id = int(user.get("id") or 0)
     _set_user_lang(user_id, user.get("language_code", ""))
     msg = cb.get("message") or {}
-    chat_id = int((msg.get("chat") or {}).get("id") or user_id)
+    chat = msg.get("chat") or {}
+    chat_id = int(chat.get("id") or user_id)
     msg_id = msg.get("message_id")
     data = str(cb.get("data") or "")
 
@@ -858,66 +887,121 @@ def _handle_callback(cb: dict):
         total_nums = sum(len(v["numbers"]) for v in catalog.values())
         text = _t(user_id, "empty_stock") if total_nums == 0 else _t(user_id, "start_msg", total=total_nums, countries=len(catalog))
         markup = _main_menu_markup(user_id, catalog)
-        if send_tg_message(chat_id, text, reply_markup=markup, edit_message_id=msg_id) is None:
-            send_tg_message(chat_id, text, reply_markup=markup)
+        edited = send_tg_message(chat_id, text, reply_markup=markup, edit_message_id=msg_id)
+        if edited is None:
+            send_tg_message(chat_id, text, reply_markup=markup, edit_message_id=None)
         return
 
-    if data.startswith(("cat:", "chgnum:")):
+    if data.startswith("cat:"):
         cid = data.split(":", 1)[1]
         text, kb = _numbers_view(user_id, cid, rotate=True)
         send_tg_message(chat_id, text, reply_markup=kb, edit_message_id=msg_id)
         return
 
-    if data.startswith("adm:") and _is_admin(user_id):
+    if data.startswith("chgnum:"):
+        cid = data.split(":", 1)[1]
+        text, kb = _numbers_view(user_id, cid, rotate=True)
+        send_tg_message(chat_id, text, reply_markup=kb, edit_message_id=msg_id)
+        return
+
+    if data.startswith("adm:"):
+        if not _is_admin(user_id):
+            return
         sub = data[4:]
         if sub == "menu":
             with _state_lock:
                 _admin_states.pop(user_id, None)
             t, kb = _admin_menu_view()
             send_tg_message(chat_id, t, reply_markup=kb, edit_message_id=msg_id)
-        elif sub == "new_cat":
+            return
+
+        if sub == "new_cat":
             with _state_lock:
                 _admin_states[user_id] = {"action": "await_new_cat_label"}
-            send_tg_message(chat_id, "➕ <b>Buat Kategori Baru</b>\n\nKetik nama kategori & layanan atau /cancel.", edit_message_id=msg_id)
-        elif sub.startswith("cat:"):
-            t, kb = _admin_cat_detail_view(sub.split(":", 1)[1])
+            send_tg_message(
+                chat_id,
+                "➕ <b>Buat Kategori Baru</b>\n\n"
+                "Ketik nama kategori & layanan yang diinginkan.\n"
+                "Contoh: <code>Indonesia (WhatsApp)</code> atau <code>Bolivia (WhatsApp)</code>\n\n"
+                "Ketik /cancel untuk batal.",
+                edit_message_id=msg_id,
+            )
+            return
+
+        if sub.startswith("cat:"):
+            cid = sub.split(":", 1)[1]
+            t, kb = _admin_cat_detail_view(cid)
             send_tg_message(chat_id, t, reply_markup=kb, edit_message_id=msg_id)
-        elif sub.startswith("add_nums:"):
+            return
+
+        if sub.startswith("add_nums:"):
+            cid = sub.split(":", 1)[1]
             with _state_lock:
-                _admin_states[user_id] = {"action": "await_add_nums", "cat_id": sub.split(":", 1)[1]}
-            send_tg_message(chat_id, "➕ <b>Tambah Nomor</b>\n\nPaste daftar nomor atau /cancel.", edit_message_id=msg_id)
-        elif sub.startswith("rename:"):
+                _admin_states[user_id] = {"action": "await_add_nums", "cat_id": cid}
+            send_tg_message(
+                chat_id,
+                "➕ <b>Tambah Nomor</b>\n\nPaste daftar nomor yang mau ditambahkan (pisahkan dengan enter/spasi/koma), atau ketik /cancel:",
+                edit_message_id=msg_id,
+            )
+            return
+
+        if sub.startswith("rename:"):
+            cid = sub.split(":", 1)[1]
             with _state_lock:
-                _admin_states[user_id] = {"action": "await_rename", "cat_id": sub.split(":", 1)[1]}
-            send_tg_message(chat_id, "🏷️ <b>Ganti Nama Kategori</b>\n\nKetik nama baru atau /cancel.", edit_message_id=msg_id)
-        elif sub.startswith("del_nums:"):
+                _admin_states[user_id] = {"action": "await_rename", "cat_id": cid}
+            send_tg_message(
+                chat_id,
+                "🏷️ <b>Ganti Nama Kategori</b>\n\nKetik nama/label baru (contoh: <code>Laos (WhatsApp)</code>), atau ketik /cancel:",
+                edit_message_id=msg_id,
+            )
+            return
+
+        if sub.startswith("del_nums:"):
+            cid = sub.split(":", 1)[1]
             with _state_lock:
-                _admin_states[user_id] = {"action": "await_del_nums", "cat_id": sub.split(":", 1)[1]}
-            send_tg_message(chat_id, "➖ <b>Hapus Nomor Tertentu</b>\n\nPaste nomor yang mau dihapus atau /cancel.", edit_message_id=msg_id)
-        elif sub.startswith("del_cat:"):
+                _admin_states[user_id] = {"action": "await_del_nums", "cat_id": cid}
+            send_tg_message(
+                chat_id,
+                "➖ <b>Hapus Nomor Tertentu</b>\n\nPaste nomor-nomor yang mau dihapus, atau ketik /cancel:",
+                edit_message_id=msg_id,
+            )
+            return
+
+        if sub.startswith("del_cat:"):
+            cid = sub.split(":", 1)[1]
             with _state_lock:
-                _manual_catalog.pop(sub.split(":", 1)[1], None)
+                _manual_catalog.pop(cid, None)
                 _save_catalog_locked()
             t, kb = _admin_menu_view()
             send_tg_message(chat_id, "🗑️ Kategori dihapus.\n\n" + t, reply_markup=kb, edit_message_id=msg_id)
-        elif sub == "clear_all_ask":
-            kb = {"inline_keyboard": [
-                [{"text": "✅ Ya, Hapus Semua", "callback_data": "adm:clear_all_yes"}],
-                [{"text": "❌ Batal", "callback_data": "adm:menu"}],
-            ]}
-            send_tg_message(chat_id, "⚠️ Yakin mau menghapus <b>SEMUA</b> stok?", reply_markup=kb, edit_message_id=msg_id)
-        elif sub == "clear_all_yes":
+            return
+
+        if sub == "clear_all_ask":
+            kb = {
+                "inline_keyboard": [
+                    [{"text": "✅ Ya, Hapus Semua", "callback_data": "adm:clear_all_yes", "style": "danger"}],
+                    [{"text": "❌ Batal", "callback_data": "adm:menu", "style": "primary"}],
+                ]
+            }
+            send_tg_message(chat_id, "⚠️ Yakin mau menghapus <b>SEMUA</b> kategori & nomor?", reply_markup=kb, edit_message_id=msg_id)
+            return
+
+        if sub == "clear_all_yes":
             with _state_lock:
                 _manual_catalog.clear()
                 _used_numbers.clear()
                 _otp_hit_count.clear()
                 _save_catalog_locked()
             t, kb = _admin_menu_view()
-            send_tg_message(chat_id, "🗑️ Semua stok dikosongkan.\n\n" + t, reply_markup=kb, edit_message_id=msg_id)
+            send_tg_message(chat_id, "🗑️ Semua stok berhasil dikosongkan.\n\n" + t, reply_markup=kb, edit_message_id=msg_id)
+            return
+
+
 def _process_update(upd: dict):
     if "callback_query" in upd:
         _handle_callback(upd["callback_query"])
         return
+
     msg = upd.get("message") or {}
     text = str(msg.get("text") or "").strip()
     chat = msg.get("chat") or {}
@@ -925,49 +1009,25 @@ def _process_update(upd: dict):
     chat_id = int(chat.get("id") or 0)
     user_id = int(user.get("id") or chat_id)
     _set_user_lang(user_id, user.get("language_code", ""))
+
     if chat.get("type") != "private":
         return
+
     if text.startswith("/start"):
         with _state_lock:
             _admin_states.pop(user_id, None)
         _handle_command_start(chat_id, user_id, bypass_join_cache=True)
         return
+
     if text.startswith("/admin") and _is_admin(user_id):
         with _state_lock:
             _admin_states.pop(user_id, None)
         t, kb = _admin_menu_view()
         send_tg_message(chat_id, t, reply_markup=kb)
         return
-    _handle_admin_text_input(chat_id, user_id, text)
 
-def _strip_markup_styles(markup: dict) -> dict:
-    if not isinstance(markup, dict):
-        return markup
-    rows = markup.get("inline_keyboard")
-    if not isinstance(rows, list):
-        return markup
-    cleaned_rows = []
-    for row in rows:
-        if not isinstance(row, list):
-            continue
-        cleaned_row = []
-        for btn in row:
-            if not isinstance(btn, dict):
-                continue
-            b = dict(btn)
-            b.pop("style", None)
-            cleaned_row.append(b)
-        cleaned_rows.append(cleaned_row)
-    return {"inline_keyboard": cleaned_rows}
-
-
-def _send_with_style_fallback(chat_id, text: str, reply_markup=None):
-    res = send_tg_message(chat_id, text, reply_markup=reply_markup)
-    if res is None and reply_markup:
-        fallback_kb = _strip_markup_styles(reply_markup)
-        if fallback_kb != reply_markup:
-            res = send_tg_message(chat_id, text, reply_markup=fallback_kb)
-    return res
+    if _handle_admin_text_input(chat_id, user_id, text):
+        return
 
 
 def _route_otp_to_targets(otp: str, sender: str, flag: str, region_code: str, recipient: str, sms_text: str):
@@ -1003,6 +1063,7 @@ def _route_otp_to_targets(otp: str, sender: str, flag: str, region_code: str, re
             ]
         )
     group_kb = {"inline_keyboard": group_rows}
+
     bot_kb = {
         "inline_keyboard": [
             [
@@ -1020,12 +1081,12 @@ def _route_otp_to_targets(otp: str, sender: str, flag: str, region_code: str, re
 
     group_ids = list_groups()
     for gid in group_ids:
-        _bg_executor.submit(_send_with_style_fallback, gid, group_msg_body, group_kb)
+        _bg_executor.submit(send_tg_message, gid, group_msg_body, group_kb)
 
     group_set = set(group_ids)
     for uid in watchers:
         if uid not in group_set:
-            _bg_executor.submit(_send_with_style_fallback, uid, bot_msg_body, bot_kb)
+            _bg_executor.submit(send_tg_message, uid, bot_msg_body, bot_kb)
 
     _record_otp_and_burn_if_needed(clean_num)
 
@@ -1055,32 +1116,28 @@ def _fetch_messages_once():
     now = time.monotonic()
     if now < _rate_limit_until:
         return []
-
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    params = {"per_page": 50, "page": 1, "start_date": today, "end_date": today}
-    if SWITCHFY_TYPE:
-        params["type"] = SWITCHFY_TYPE
-
+    start_date = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
     r = _api_session.get(
         f"{SWITCHFY_API_BASE}/messages",
         headers={"Authorization": f"Bearer {SWITCHFY_API_KEY}", "Accept": "application/json"},
-        params=params,
+        params={"per_page": 200, "start_date": start_date},
         timeout=15,
     )
     if r.status_code == 429:
-        retry_after = 45.0
+        retry_after = 15.0
         try:
             body = r.json()
             retry_after = float(
                 body.get("retry_after")
                 or body.get("error", {}).get("retry_after")
                 or r.headers.get("Retry-After")
-                or 45.0
+                or 15.0
             )
         except Exception:
             pass
-        _rate_limit_until = time.monotonic() + min(max(retry_after, 15.0), 90.0)
-        _log("API-429", f"Rate limit, pause {retry_after:.1f}s")
+        pause = min(max(retry_after, 15.0), 60.0)
+        _rate_limit_until = time.monotonic() + pause
+        _log("API-429", f"Rate limit, pause {pause:.1f}s")
         return []
     r.raise_for_status()
     payload = r.json()
@@ -1155,7 +1212,7 @@ def ensure_workers_started():
     with _poller_guard:
         if not _poller_started:
             _load_catalog()
-            threading.Thread(target=_otp_poll_loop, kwargs={"seed_existing": SEED_EXISTING}, daemon=True).start()
+            threading.Thread(target=_otp_poll_loop, kwargs={"seed_existing": True}, daemon=True).start()
             threading.Thread(target=_tg_updates_loop, daemon=True).start()
             _poller_started = True
 
@@ -1166,7 +1223,7 @@ ensure_workers_started()
 @app.route("/", methods=["GET"])
 def index():
     ensure_workers_started()
-    return jsonify({"status": "ok", "service": "Otpv", "mode": "switchfy_api_otp"}), 200
+    return jsonify({"status": "ok", "service": "SpiderAi.V2", "mode": "switchfy_manual_catalog"}), 200
 
 
 if __name__ == "__main__":
