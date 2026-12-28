@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
+import html
 import json
 import os
 import re
@@ -23,8 +24,16 @@ SWITCHFY_API_BASE = (
     .removesuffix("/messages")
 )
 
+API2_KEY = os.getenv("API2_KEY", os.getenv("SECOND_API_KEY", "")).strip()
+API2_BASE = (
+    os.getenv("API2_BASE", os.getenv("SECOND_API_BASE", ""))
+    .rstrip("/")
+    .removesuffix("/messages")
+)
+
 OTP_GROUP_URL = os.getenv("OTP_GROUP_URL", "https://t.me/+js1I9WYaFAQ1YjQ9").strip()
 ALL_FILES_URL = os.getenv("ALL_FILES_URL", "https://t.me/matchaappp").strip()
+STOCK_NOTIFY_CHATS_RAW = os.getenv("STOCK_NOTIFY_CHATS", TARGET_GROUPS_RAW).strip()
 
 REQUIRED_GROUP_ID_RAW = os.getenv("REQUIRED_GROUP_ID", "").strip()
 REQUIRED_CHANNEL_ID_RAW = os.getenv("REQUIRED_CHANNEL_ID", "").strip()
@@ -33,6 +42,7 @@ REQUIRED_CHANNEL_URL = os.getenv("REQUIRED_CHANNEL_URL", ALL_FILES_URL).strip()
 
 CATALOG_FILE = os.getenv("CATALOG_FILE", "catalog_data.json").strip()
 POLL_INTERVAL = max(10.0, float(os.getenv("POLL_INTERVAL", "15.0")))
+API2_INTERVAL = max(12.0, float(os.getenv("API2_INTERVAL", str(POLL_INTERVAL))))
 NUMBERS_SHOWN = max(3, min(10, int(os.getenv("NUMBERS_SHOWN", "6"))))
 OTP_BURN_AFTER = max(0, int(os.getenv("OTP_BURN_AFTER", "0")))
 JOIN_CACHE_TTL = 10.0
@@ -51,7 +61,6 @@ COUNTRY_INFO = {
     "1809": ("🇩🇴", "Dominican Republic", "DO"),
     "1829": ("🇩🇴", "Dominican Republic", "DO"),
     "1849": ("🇩🇴", "Dominican Republic", "DO"),
-
     # Afrika
     "211": ("🇸🇸", "South Sudan", "SS"),
     "212": ("🇲🇦", "Morocco", "MA"),
@@ -138,7 +147,6 @@ COUNTRY_INFO = {
     "420": ("🇨🇿", "Czechia", "CZ"),
     "421": ("🇸🇰", "Slovakia", "SK"),
     "423": ("🇱🇮", "Liechtenstein", "LI"),
-
     # Amerika Latin & Karibia
     "500": ("🇫🇰", "Falkland Islands", "FK"),
     "501": ("🇧🇿", "Belize", "BZ"),
@@ -159,7 +167,6 @@ COUNTRY_INFO = {
     "597": ("🇸🇷", "Suriname", "SR"),
     "598": ("🇺🇾", "Uruguay", "UY"),
     "599": ("🇨🇼", "Curacao", "CW"),
-
     # Asia Pasifik & Timur Tengah
     "670": ("🇹🇱", "Timor-Leste", "TL"),
     "673": ("🇧🇳", "Brunei", "BN"),
@@ -206,7 +213,6 @@ COUNTRY_INFO = {
     "995": ("🇬🇪", "Georgia", "GE"),
     "996": ("🇰🇬", "Kyrgyzstan", "KG"),
     "998": ("🇺🇿", "Uzbekistan", "UZ"),
-
     # 1–2 Digit Utama
     "20": ("🇪🇬", "Egypt", "EG"),
     "27": ("🇿🇦", "South Africa", "ZA"),
@@ -293,7 +299,7 @@ _global_alloc_cursor = 0
 _poller_started = False
 _poller_guard = threading.Lock()
 _tg_offset = 0
-_rate_limit_until = 0.0
+_bot_username_cache = ""
 
 
 def _now_wib() -> str:
@@ -466,11 +472,22 @@ def list_groups():
         val = item.strip()
         if not val:
             continue
-        try:
-            groups.append(int(val))
-        except ValueError:
-            groups.append(val)
+        parsed = _parse_chat_target(val) or val
+        if parsed not in groups:
+            groups.append(parsed)
     return groups
+
+
+def _list_stock_notify_chats() -> list:
+    targets = list_groups()
+    for part in STOCK_NOTIFY_CHATS_RAW.split(","):
+        val = part.strip()
+        if not val:
+            continue
+        parsed = _parse_chat_target(val) or val
+        if parsed not in targets:
+            targets.append(parsed)
+    return targets
 
 
 def _required_group_chat():
@@ -532,10 +549,10 @@ def build_otp_message(otp: str, svc: dict, flag: str, country: str, region_code:
     raw_num = _clean_digits(masked_num)
     phone_formatted = f"<b>{raw_num[:4]}•🕷️•{raw_num[-4:]}</b>" if len(raw_num) >= 8 else f"<b>{raw_num}</b>"
     prefix = raw_num[:6] if len(raw_num) >= 6 else raw_num
-    clean_sms = (sms_text or "").replace("<#>", "").strip()
+    clean_sms = html.escape((sms_text or "").replace("<#>", "").strip())
     return (
-        f"¤ {flag} <b>{region_code}</b> ¤ {phone_formatted} ¤\n"
-        f"<b>Prefix:</b> <tg-spoiler>{prefix}</tg-spoiler>\n"
+        f"¤ {html.escape(flag)} <b>{html.escape(region_code)}</b> ¤ {phone_formatted} ¤\n"
+        f"<b>Prefix:</b> <tg-spoiler>{html.escape(prefix)}</tg-spoiler>\n"
         f"<blockquote>{clean_sms}</blockquote>"
     )
 
@@ -545,8 +562,8 @@ def build_bot_simple_otp_message(otp: str, sender: str, flag: str, region_code: 
     clean_sms = (sms_text or "").replace("<#>", "").strip()
     app_icon, _ = detect_app_meta(clean_sms, sender)
     return (
-        f"{app_icon} #{region_code} {flag} <code>{raw_num}</code>\n"
-        f"🔑 OTP: <code>{otp}</code>"
+        f"{app_icon} #{html.escape(region_code)} {html.escape(flag)} <code>{raw_num}</code>\n"
+        f"🔑 OTP: <code>{html.escape(otp)}</code>"
     )
 
 
@@ -612,6 +629,18 @@ def _tg_call(method: str, payload: dict, timeout: int = 5):
     return None
 
 
+def _get_bot_username() -> str:
+    global _bot_username_cache
+    if _bot_username_cache:
+        return _bot_username_cache
+    me = _tg_call("getMe", {}, timeout=4)
+    if isinstance(me, dict):
+        uname = str(me.get("username") or "").strip()
+        if uname:
+            _bot_username_cache = uname
+    return _bot_username_cache
+
+
 def send_tg_message(chat_id, text: str, reply_markup=None, edit_message_id=None):
     if edit_message_id:
         payload = {
@@ -642,6 +671,56 @@ def answer_callback(callback_id: str, text: str = ""):
     if not callback_id:
         return
     _tg_call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text[:180], "show_alert": False}, timeout=4)
+
+
+def _extract_service_label(label: str) -> str:
+    m = re.search(r"\(([^()]+)\)\s*$", str(label or ""))
+    if m:
+        return m.group(1).strip().lower()
+    return "whatsapp"
+
+
+def _build_stock_added_message(flag: str, label: str, total_numbers: int) -> str:
+    safe_flag = html.escape(str(flag or "🌍"))
+    clean_country = re.sub(r"\s*\([^()]+\)\s*$", "", str(label or "")).strip()
+    safe_country = html.escape(clean_country or str(label or "Unknown"))
+    service = html.escape(_extract_service_label(label))
+    return (
+        "🆕 <b>New Stock Added</b>\n\n"
+        f"{safe_flag} <b>{safe_country}</b> | 💬 <b>{service}</b>\n"
+        f"📦 <b>TOTALL :</b> <code>{int(total_numbers)} Numbers</code>"
+    )
+
+
+def _notify_new_stock(cat_id: str, added_count: int):
+    if added_count <= 0:
+        return
+    with _state_lock:
+        c = _manual_catalog.get(cat_id)
+        if not c:
+            return
+        flag = c.get("flag", "🌍")
+        label = c.get("label", cat_id)
+        total_nums = len(c.get("numbers") or [])
+
+    text = _build_stock_added_message(flag, label, total_nums)
+    bot_username = _get_bot_username()
+    kb = None
+    if bot_username:
+        kb = {
+            "inline_keyboard": [
+                [
+                    {
+                        "text": "📞 Get Number",
+                        "url": f"https://t.me/{bot_username}?start=cat_{cat_id}",
+                        "style": "success",
+                    }
+                ]
+            ]
+        }
+
+    for chat_target in _list_stock_notify_chats():
+        _bg_executor.submit(send_tg_message, chat_target, text, kb)
 
 
 def _is_member_of_chat(chat_target, user_id: int) -> bool:
@@ -800,7 +879,7 @@ def _numbers_view(user_id: int, cat_id: str, rotate: bool = True):
         kb_rows = [[{"text": _t(user_id, "change_country"), "callback_data": "home", "style": "danger"}]]
         return _t(user_id, "no_numbers"), {"inline_keyboard": kb_rows}
 
-    text = _t(user_id, "assigned_header", flag=meta["flag"], country=meta["label"])
+    text = _t(user_id, "assigned_header", flag=html.escape(meta["flag"]), country=html.escape(meta["label"]))
     kb_rows = []
     for n in picked:
         kb_rows.append([{
@@ -859,7 +938,7 @@ def _admin_cat_detail_view(cat_id: str):
 
     text = (
         f"✏️ <b>Edit Kategori</b>\n\n"
-        f"🏷️ <b>Nama:</b> {c['flag']} {c['label']}\n"
+        f"🏷️ <b>Nama:</b> {html.escape(c['flag'])} {html.escape(c['label'])}\n"
         f"📊 <b>Jumlah Nomor:</b> {len(nums)}\n\n"
         f"<b>Daftar Nomor:</b>\n{preview}"
     )
@@ -917,7 +996,7 @@ def _handle_admin_text_input(chat_id: int, user_id: int, text: str) -> bool:
             }
         send_tg_message(
             chat_id,
-            f"✅ Kategori: <b>{flag} {label}</b>\n\n"
+            f"✅ Kategori: <b>{html.escape(flag)} {html.escape(label)}</b>\n\n"
             f"Sekarang kirim/paste daftar nomornya (pisahkan dengan baris baru, spasi, atau koma).\n"
             f"Ketik /cancel untuk batal.",
         )
@@ -945,6 +1024,7 @@ def _handle_admin_text_input(chat_id: int, user_id: int, text: str) -> bool:
                 _otp_hit_count.pop(n, None)
             _admin_states.pop(user_id, None)
             _save_catalog_locked()
+        _bg_executor.submit(_notify_new_stock, cid, len(nums))
         t, kb = _admin_cat_detail_view(cid)
         send_tg_message(chat_id, f"✅ Berhasil menambah <b>{len(nums)}</b> nomor!\n\n" + t, reply_markup=kb)
         return True
@@ -969,6 +1049,8 @@ def _handle_admin_text_input(chat_id: int, user_id: int, text: str) -> bool:
                     c["flag"] = _guess_flag_from_label_or_numbers(c["label"], c["numbers"])
                 _save_catalog_locked()
             _admin_states.pop(user_id, None)
+        if added > 0:
+            _bg_executor.submit(_notify_new_stock, cid, added)
         t, kb = _admin_cat_detail_view(cid)
         send_tg_message(chat_id, f"✅ Ditambahkan <b>{added}</b> nomor baru!\n\n" + t, reply_markup=kb)
         return True
@@ -987,15 +1069,42 @@ def _handle_admin_text_input(chat_id: int, user_id: int, text: str) -> bool:
                 _save_catalog_locked()
             _admin_states.pop(user_id, None)
         t, kb = _admin_cat_detail_view(cid)
+        send_tg_message(chat_id, f"✅ Nama kategori diubah ke <b>{html.escape(new_label)}</b>!\n\n" + t, reply_markup=kb)
+        return True
+
+    if action == "await_del_nums":
+        cid = st["cat_id"]
+        nums = set(_extract_numbers_from_text(text))
+        if not nums:
+            send_tg_message(chat_id, "⚠️ Paste nomor yang mau dihapus atau ketik /cancel:")
+            return True
+        removed = 0
+        with _state_lock:
+            c = _manual_catalog.get(cid)
+            if c:
+                before = len(c["numbers"])
+                c["numbers"] = [n for n in c["numbers"] if n not in nums]
+                removed = before - len(c["numbers"])
+                _save_catalog_locked()
+            _admin_states.pop(user_id, None)
+        t, kb = _admin_cat_detail_view(cid)
         send_tg_message(chat_id, f"🗑️ Berhasil menghapus <b>{removed}</b> nomor.\n\n" + t, reply_markup=kb)
         return True
 
     return False
-def _handle_command_start(chat_id: int, user_id: int, edit_msg_id=None, bypass_join_cache: bool = False):
+def _handle_command_start(chat_id: int, user_id: int, start_param: str = "", edit_msg_id=None, bypass_join_cache: bool = False):
     ok, lock_text, lock_kb = _check_force_join(user_id, bypass_cache=bypass_join_cache)
     if not ok:
         send_tg_message(chat_id, lock_text, reply_markup=lock_kb, edit_message_id=edit_msg_id)
         return
+
+    param = (start_param or "").strip()
+    if param.startswith("cat_"):
+        cid = param[4:].strip()
+        if cid:
+            text, kb = _numbers_view(user_id, cid, rotate=True)
+            send_tg_message(chat_id, text, reply_markup=kb, edit_message_id=edit_msg_id)
+            return
 
     catalog = _get_active_catalog()
     total_nums = sum(len(v["numbers"]) for v in catalog.values())
@@ -1024,7 +1133,7 @@ def _handle_callback(cb: dict):
         if not ok:
             send_tg_message(chat_id, lock_text, reply_markup=lock_kb, edit_message_id=msg_id)
             return
-        _handle_command_start(chat_id, user_id, edit_message_id=msg_id, bypass_join_cache=True)
+        _handle_command_start(chat_id, user_id, edit_msg_id=msg_id, bypass_join_cache=True)
         return
 
     ok, lock_text, lock_kb = _check_force_join(user_id)
@@ -1169,9 +1278,11 @@ def _process_update(upd: dict):
         return
 
     if text.startswith("/start"):
+        parts = text.split(maxsplit=1)
+        start_param = parts[1].strip() if len(parts) > 1 else ""
         with _state_lock:
             _admin_states.pop(user_id, None)
-        _handle_command_start(chat_id, user_id, bypass_join_cache=True)
+        _handle_command_start(chat_id, user_id, start_param=start_param, bypass_join_cache=True)
         return
 
     if text.startswith("/admin") and _is_admin(user_id):
@@ -1246,8 +1357,14 @@ def _route_otp_to_targets(otp: str, sender: str, flag: str, region_code: str, re
     _record_otp_and_burn_if_needed(clean_num)
 
 
-def _message_fingerprint(m: dict) -> str:
-    raw = f"{m.get('received_at', '')}|{m.get('number', '')}|{m.get('source', '')}|{m.get('message', '')}"
+def _api_fingerprint(source_id: str, m: dict) -> str:
+    raw = (
+        f"{source_id}|"
+        f"{m.get('received_at', '')}|"
+        f"{m.get('number', '')}|"
+        f"{m.get('source', '')}|"
+        f"{m.get('message', '')}"
+    )
     return hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
@@ -1263,18 +1380,37 @@ def _mark_and_check_seen(fp: str, now_ts: float) -> bool:
         return False
 
 
-def _fetch_messages_once():
-    global _rate_limit_until
-    if not SWITCHFY_API_KEY:
-        _log("API-WARN", "SWITCHFY_API_KEY belum di-set")
-        return []
+def _get_api_sources() -> list[dict]:
+    sources = []
+    if SWITCHFY_API_KEY and SWITCHFY_API_BASE:
+        sources.append({
+            "id": "api1",
+            "base": SWITCHFY_API_BASE,
+            "key": SWITCHFY_API_KEY,
+            "interval": POLL_INTERVAL,
+            "delay": 0.0,
+        })
+    if API2_KEY and API2_BASE:
+        sources.append({
+            "id": "api2",
+            "base": API2_BASE,
+            "key": API2_KEY,
+            "interval": API2_INTERVAL,
+            "delay": min(7.0, API2_INTERVAL / 2),
+        })
+    return sources
+
+
+def _fetch_api_source(src: dict, rate_limits: dict) -> list[dict]:
+    sid = src["id"]
     now = time.monotonic()
-    if now < _rate_limit_until:
+    if now < rate_limits.get(sid, 0.0):
         return []
+
     start_date = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
     r = _api_session.get(
-        f"{SWITCHFY_API_BASE}/messages",
-        headers={"Authorization": f"Bearer {SWITCHFY_API_KEY}", "Accept": "application/json"},
+        f"{src['base']}/messages",
+        headers={"Authorization": f"Bearer {src['key']}", "Accept": "application/json"},
         params={"per_page": 200, "start_date": start_date},
         timeout=15,
     )
@@ -1291,8 +1427,8 @@ def _fetch_messages_once():
         except Exception:
             pass
         pause = min(max(retry_after, 15.0), 60.0)
-        _rate_limit_until = time.monotonic() + pause
-        _log("API-429", f"Rate limit, pause {pause:.1f}s")
+        rate_limits[sid] = time.monotonic() + pause
+        _log("API-429", f"[{sid}] Rate limit, pause {pause:.1f}s")
         return []
     r.raise_for_status()
     payload = r.json()
@@ -1324,27 +1460,34 @@ def _tg_updates_loop():
             time.sleep(3)
 
 
-def _otp_poll_loop(seed_existing: bool = True):
-    _log("POLL", f"Started Switchfy OTP poller (interval={POLL_INTERVAL}s)")
+def _api_poll_loop(src: dict, seed_existing: bool = True):
+    sid = src["id"]
+    interval = src["interval"]
+    rate_limits = {}
     first_run = seed_existing
+    _log("POLL", f"Started [{sid}] poller (interval={interval}s)")
+
+    if src.get("delay", 0.0) > 0:
+        time.sleep(src["delay"])
+
     while True:
-        sleep_for = POLL_INTERVAL
+        sleep_for = interval
         t0 = time.monotonic()
         try:
-            items = _fetch_messages_once()
+            items = _fetch_api_source(src, rate_limits)
             now_ts = time.time()
             if first_run:
                 seeded = 0
                 for m in items:
-                    if isinstance(m, dict) and not _mark_and_check_seen(_message_fingerprint(m), now_ts):
+                    if isinstance(m, dict) and not _mark_and_check_seen(_api_fingerprint(sid, m), now_ts):
                         seeded += 1
-                _log("POLL", f"Seeded {seeded} messages")
+                _log("POLL", f"[{sid}] Seeded {seeded} messages")
                 first_run = False
             else:
                 for m in reversed(items):
                     if not isinstance(m, dict):
                         continue
-                    fp = _message_fingerprint(m)
+                    fp = _api_fingerprint(sid, m)
                     if _mark_and_check_seen(fp, now_ts):
                         continue
                     sender = str(m.get("source") or "-").strip()
@@ -1352,11 +1495,11 @@ def _otp_poll_loop(seed_existing: bool = True):
                     sms_text = str(m.get("message") or "").strip()
                     otp = extract_otp(sms_text)
                     flag, _, region_code = detect_country_meta(recipient)
-                    _log("OTP-IN", f"num={recipient} code={region_code} otp={otp}")
+                    _log("OTP-IN", f"[{sid}] num={recipient} code={region_code} otp={otp}")
                     _route_otp_to_targets(otp, sender, flag, region_code, recipient, sms_text)
         except Exception as e:
-            _log("POLL-ERR", f"{e}")
-            sleep_for = max(POLL_INTERVAL, 15.0)
+            _log("POLL-ERR", f"[{sid}] {e}")
+            sleep_for = max(interval, 15.0)
 
         elapsed = time.monotonic() - t0
         time.sleep(max(0.5, sleep_for - elapsed))
@@ -1367,7 +1510,16 @@ def ensure_workers_started():
     with _poller_guard:
         if not _poller_started:
             _load_catalog()
-            threading.Thread(target=_otp_poll_loop, kwargs={"seed_existing": True}, daemon=True).start()
+            sources = _get_api_sources()
+            if not sources:
+                _log("API-WARN", "Tidak ada API aktif (SWITCHFY_API_KEY / API2_KEY belum di-set)")
+            for src in sources:
+                threading.Thread(
+                    target=_api_poll_loop,
+                    args=(src,),
+                    kwargs={"seed_existing": True},
+                    daemon=True,
+                ).start()
             threading.Thread(target=_tg_updates_loop, daemon=True).start()
             _poller_started = True
 
@@ -1378,7 +1530,7 @@ ensure_workers_started()
 @app.route("/", methods=["GET"])
 def index():
     ensure_workers_started()
-    return jsonify({"status": "ok", "service": "SpiderAi.V2", "mode": "switchfy_manual_catalog"}), 200
+    return jsonify({"status": "ok", "service": "SpiderAi.V2", "mode": "multi_api_manual_catalog"}), 200
 
 
 if __name__ == "__main__":
