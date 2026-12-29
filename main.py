@@ -1406,7 +1406,6 @@ def _get_api_sources() -> list[dict]:
             "interval": API2_INTERVAL,
             "delay": min(7.0, API2_INTERVAL / 2),
         })
-    return sources
     if API3_KEY and API3_BASE:
         sources.append({
             "id": "api3",
@@ -1415,7 +1414,7 @@ def _get_api_sources() -> list[dict]:
             "interval": API3_INTERVAL,
             "delay": min(10.0, (API3_INTERVAL / 3) * 2),
         })
-
+    return sources
 
 def _fetch_api_source(src: dict, rate_limits: dict) -> list[dict]:
     sid = src["id"]
